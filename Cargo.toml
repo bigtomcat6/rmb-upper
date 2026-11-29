@@ -2,7 +2,7 @@
 edition = "2021"
 name = "rmb-upper"
 rust-version = "1.87"
-version = "0.1.1"
+version = "0.2.0"
 description = "Convert RMB/CNY amounts to and from Chinese uppercase financial text (人民币金额大写)."
 license = "Apache-2.0"
 repository = "https://github.com/bigtomcat6/rmb-upper"
