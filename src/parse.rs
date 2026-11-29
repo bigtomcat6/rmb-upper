@@ -33,6 +33,18 @@ struct Pending {
     fraction_position: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Digit {
+    group: usize,
+    local: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Zero {
+    position: usize,
+    next_digit: usize,
+}
+
 fn error(kind: ParseErrorKind, position: usize) -> ParseError {
     ParseError { kind, position }
 }
@@ -59,12 +71,16 @@ fn tokenize(text: &str) -> Result<(Vec<Token>, usize), ParseError> {
         return Err(error(ParseErrorKind::Empty, end));
     }
 
-    if finish - start >= 3
-        && chars[start] == '人'
-        && chars[start + 1] == '民'
-        && chars[start + 2] == '币'
+    if chars.get(start) == Some(&'人')
+        && chars.get(start + 1) == Some(&'民')
+        && chars
+            .get(start + 2)
+            .is_some_and(|ch| matches!(*ch, '币' | '幣'))
     {
         start += 3;
+        while start < finish && chars[start].is_whitespace() {
+            start += 1;
+        }
     }
 
     if start == finish {
@@ -135,6 +151,8 @@ fn parse_tokens(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
 fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
     let mut groups: Vec<i128> = Vec::new();
     let mut units: Vec<(BigUnit, usize)> = Vec::new();
+    let mut digits: Vec<Digit> = Vec::new();
+    let mut zeros: Vec<Zero> = Vec::new();
     let mut section = 0_i128;
     let mut pending: Option<Pending> = None;
     let mut last_small: Option<u16> = None;
@@ -154,6 +172,10 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 }
                 zero_last = true;
                 zero_position = token.position;
+                zeros.push(Zero {
+                    position: token.position,
+                    next_digit: digits.len(),
+                });
                 previous_kind = Some(TokenKind::Zero);
                 index += 1;
             }
@@ -183,6 +205,10 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 section = 10;
                 last_small = Some(10);
                 started = true;
+                digits.push(Digit {
+                    group: groups.len(),
+                    local: 1,
+                });
                 previous_kind = Some(TokenKind::Small(10));
                 index += 1;
             }
@@ -202,6 +228,14 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 section = section
                     .checked_add(increment)
                     .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, token.position))?;
+                digits.push(Digit {
+                    group: groups.len(),
+                    local: match unit {
+                        10 => 1,
+                        100 => 2,
+                        _ => 3,
+                    },
+                });
                 last_small = Some(unit);
                 started = true;
                 previous_kind = Some(TokenKind::Small(unit));
@@ -211,7 +245,9 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 let composite =
                     unit == BigUnit::Yi && units.len() == 1 && units[0].0 == BigUnit::Wan;
                 push_unit(&mut units, unit, token.position)?;
-                if let Some(position) = resolve_pending(&mut pending, &mut section)? {
+                if let Some(position) =
+                    resolve_pending(&mut pending, &mut section, groups.len(), &mut digits)?
+                {
                     deferred_ambiguity.get_or_insert(position);
                 }
                 if zero_last {
@@ -229,7 +265,9 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 index += 1;
             }
             TokenKind::Yuan => {
-                if let Some(position) = resolve_pending(&mut pending, &mut section)? {
+                if let Some(position) =
+                    resolve_pending(&mut pending, &mut section, groups.len(), &mut digits)?
+                {
                     deferred_ambiguity.get_or_insert(position);
                 }
                 if let Some(position) = deferred_ambiguity {
@@ -238,6 +276,7 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 if !started || zero_last {
                     return Err(error(ParseErrorKind::UnexpectedToken, token.position));
                 }
+                validate_zeros(&zeros, &digits, &units)?;
                 groups.push(section);
                 let yuan = combine(&groups, &units, end)?;
                 return parse_fraction(tokens, index + 1, yuan, end);
@@ -249,8 +288,10 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
                 if zero_last {
                     return Err(error(ParseErrorKind::UnexpectedToken, token.position));
                 }
-                let position = pending.map_or(token.position, |value| value.fraction_position);
-                return Err(error(ParseErrorKind::MissingYuan, position));
+                let Some(value) = pending.take() else {
+                    return Err(error(ParseErrorKind::UnexpectedToken, token.position));
+                };
+                return Err(error(ParseErrorKind::MissingYuan, value.fraction_position));
             }
             TokenKind::Zheng => {
                 if !started {
@@ -264,7 +305,8 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
         }
     }
 
-    if let Some(position) = resolve_pending(&mut pending, &mut section)? {
+    if let Some(position) = resolve_pending(&mut pending, &mut section, groups.len(), &mut digits)?
+    {
         deferred_ambiguity.get_or_insert(position);
     }
     if let Some(position) = deferred_ambiguity {
@@ -283,6 +325,8 @@ fn parse_integer(tokens: &[Token], end: usize) -> Result<i128, ParseError> {
 fn resolve_pending(
     pending: &mut Option<Pending>,
     section: &mut i128,
+    group_index: usize,
+    digits: &mut Vec<Digit>,
 ) -> Result<Option<usize>, ParseError> {
     let Some(value) = pending.take() else {
         return Ok(None);
@@ -290,10 +334,60 @@ fn resolve_pending(
     *section = section
         .checked_add(i128::from(value.digit))
         .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, value.position))?;
+    digits.push(Digit {
+        group: group_index,
+        local: 0,
+    });
     if value.allowed_naked {
         Ok(None)
     } else {
         Ok(Some(value.position))
+    }
+}
+
+fn validate_zeros(
+    zeros: &[Zero],
+    digits: &[Digit],
+    units: &[(BigUnit, usize)],
+) -> Result<(), ParseError> {
+    for zero in zeros {
+        let prev_place = zero
+            .next_digit
+            .checked_sub(1)
+            .and_then(|index| digits.get(index))
+            .map(|digit| {
+                let base = section_offset(units, digit.group);
+                base + digit.local
+            });
+        let next_place = digits.get(zero.next_digit).map(|digit| {
+            let base = section_offset(units, digit.group);
+            base + digit.local
+        });
+        match (prev_place, next_place) {
+            (Some(prev), Some(next)) if prev >= next + 2 => {}
+            _ => return Err(error(ParseErrorKind::UnexpectedToken, zero.position)),
+        }
+    }
+    Ok(())
+}
+
+fn section_offset(units: &[(BigUnit, usize)], index: usize) -> u32 {
+    let Some((unit, _)) = units.get(index) else {
+        return 0;
+    };
+    match unit {
+        BigUnit::Zhao => 12,
+        BigUnit::Yi => 8,
+        BigUnit::Wan => {
+            if units
+                .get(index + 1..)
+                .is_some_and(|suffix| suffix.iter().any(|(later, _)| *later == BigUnit::Yi))
+            {
+                12
+            } else {
+                4
+            }
+        }
     }
 }
 
@@ -338,63 +432,13 @@ fn push_unit(
 fn combine(groups: &[i128], units: &[(BigUnit, usize)], end: usize) -> Result<i128, ParseError> {
     let mut total = 0_i128;
 
-    if units.first().map(|(unit, _)| *unit) == Some(BigUnit::Zhao) {
-        total = groups[0]
-            .checked_mul(1_000_000_000_000)
+    for (index, group) in groups.iter().enumerate() {
+        let factor = 10_i128.pow(section_offset(units, index));
+        let term = group
+            .checked_mul(factor)
             .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        for (index, (unit, _)) in units.iter().enumerate().skip(1) {
-            let factor = match unit {
-                BigUnit::Yi => 100_000_000,
-                BigUnit::Wan => 10_000,
-                BigUnit::Zhao => unreachable!(),
-            };
-            let term = groups[index]
-                .checked_mul(factor)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-            total = total
-                .checked_add(term)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        }
         total = total
-            .checked_add(groups[units.len()])
-            .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-    } else if units.first().map(|(unit, _)| *unit) == Some(BigUnit::Wan)
-        && units.get(1).map(|(unit, _)| *unit) == Some(BigUnit::Yi)
-    {
-        let high = groups[0]
-            .checked_mul(10_000)
-            .and_then(|value| value.checked_add(groups[1]))
-            .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        total = high
-            .checked_mul(100_000_000)
-            .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        if units.len() == 3 {
-            let term = groups[2]
-                .checked_mul(10_000)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-            total = total
-                .checked_add(term)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        }
-        total = total
-            .checked_add(groups[units.len()])
-            .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-    } else {
-        for (index, (unit, _)) in units.iter().enumerate() {
-            let factor = match unit {
-                BigUnit::Yi => 100_000_000,
-                BigUnit::Wan => 10_000,
-                BigUnit::Zhao => unreachable!(),
-            };
-            let term = groups[index]
-                .checked_mul(factor)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-            total = total
-                .checked_add(term)
-                .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
-        }
-        total = total
-            .checked_add(groups[units.len()])
+            .checked_add(term)
             .ok_or_else(|| error(ParseErrorKind::UnexpectedToken, end))?;
     }
 
@@ -414,16 +458,16 @@ fn parse_fraction(
     let mut fen = 0_u8;
     let mut has_jiao = false;
     let mut has_fen = false;
-    let mut zero_after_yuan = false;
+    let mut zero_position: Option<usize> = None;
 
     while index < tokens.len() {
         let token = tokens[index];
         match token.kind {
             TokenKind::Zero => {
-                if zero_after_yuan || has_jiao || has_fen {
+                if zero_position.is_some() || has_jiao || has_fen {
                     return Err(error(ParseErrorKind::UnexpectedToken, token.position));
                 }
-                zero_after_yuan = true;
+                zero_position = Some(token.position);
                 index += 1;
                 if index == tokens.len() {
                     return Err(error(ParseErrorKind::UnexpectedToken, end));
@@ -441,15 +485,23 @@ fn parse_fraction(
                 };
                 match unit.kind {
                     TokenKind::Jiao if !has_jiao && !has_fen => {
+                        if let Some(position) = zero_position {
+                            if yuan == 0 || yuan % 10 != 0 {
+                                return Err(error(ParseErrorKind::UnexpectedToken, position));
+                            }
+                        }
                         has_jiao = true;
                         jiao = digit;
-                        zero_after_yuan = false;
                         index += 2;
                     }
                     TokenKind::Fen if !has_fen => {
+                        if let Some(position) = zero_position {
+                            if yuan == 0 {
+                                return Err(error(ParseErrorKind::UnexpectedToken, position));
+                            }
+                        }
                         has_fen = true;
                         fen = digit;
-                        zero_after_yuan = false;
                         index += 2;
                     }
                     _ => return Err(error(ParseErrorKind::UnexpectedToken, unit.position)),

@@ -69,11 +69,11 @@ fn parse_fraction(input: Option<&str>) -> Result<i128, FormatError> {
     let Some(input) = input else {
         return Ok(0);
     };
-    if input.len() > 2 {
-        return Err(FormatError::TooManyDecimalPlaces);
-    }
     if !input.chars().all(|ch| ch.is_ascii_digit()) {
         return Err(FormatError::InvalidFormat);
+    }
+    if input.len() > 2 {
+        return Err(FormatError::TooManyDecimalPlaces);
     }
     let value = match input.len() {
         0 => 0,
@@ -87,4 +87,46 @@ fn parse_fraction(input: Option<&str>) -> Result<i128, FormatError> {
         _ => unreachable!(),
     };
     Ok(value)
+}
+
+/// Rounds a finite non-negative `f64` to cents using its shortest decimal
+/// representation (`format!("{}", amount.abs())`), then parses and bounds
+/// the result with the same helpers used by `format_decimal`. Returns the
+/// cent value ready for `format_cents`; callers must still check
+/// `MAX_CENTS` before formatting.
+pub(crate) fn round_f64_to_cents(amount: f64) -> Result<i128, FormatError> {
+    debug_assert!(amount.is_finite() && amount >= 0.0);
+    let text = format!("{}", amount.abs());
+    let (integer, fraction) = split_decimal(&text)?;
+    let yuan = if integer.is_empty() {
+        0
+    } else {
+        parse_unsigned(integer, MAX_YUAN)?
+    };
+    let fen = round_fraction(fraction)?;
+    yuan.checked_mul(100)
+        .and_then(|value| value.checked_add(fen))
+        .ok_or(FormatError::TooLarge)
+}
+
+fn round_fraction(input: Option<&str>) -> Result<i128, FormatError> {
+    let Some(input) = input else {
+        return Ok(0);
+    };
+    let mut fen = 0_i128;
+    for (index, ch) in input.chars().enumerate() {
+        let digit = ch.to_digit(10).ok_or(FormatError::InvalidFormat)? as i128;
+        match index {
+            0 => fen += digit * 10,
+            1 => fen += digit,
+            2 => {
+                if digit >= 5 {
+                    fen += 1;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok(fen)
 }

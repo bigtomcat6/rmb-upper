@@ -115,7 +115,7 @@ use rmb_upper::parse_decimal;
 assert_eq!(parse_decimal("零元伍分").unwrap(), "0.05");
 ```
 
-Parsing accepts an optional `人民币` prefix, surrounding whitespace, the traditional characters listed in the financial uppercase rules, and fraction-only amounts such as `伍角` or `伍分` without `元`. Invalid input returns `ParseError` with a `ParseErrorKind` and a zero-based character position in the original input. When an amount has an integer part, `元`/`圆`/`圓` is required; ambiguous spellings are rejected.
+Parsing accepts an optional `人民币` or `人民幣` prefix, optionally followed by whitespace, and surrounding whitespace, the traditional characters listed in the financial uppercase rules, and fraction-only amounts such as `伍角` or `伍分` without `元`. It also accepts omitted `零` where the value stays unambiguous (for example `壹仟伍拾元` is 1050 yuan and `壹元伍分` is 1.05 yuan). Invalid input returns `ParseError` with a `ParseErrorKind` and a zero-based character position in the original input. When an amount has an integer part, `元`/`圆`/`圓` is required; ambiguous spellings are rejected, as are `零` tokens that do not stand for at least one zero digit (for example `壹佰零伍拾元`) and `角`/`分` directly after a unit with no digit (`壹佰伍拾角`).
 
 ## 中文说明
 
@@ -123,7 +123,7 @@ Parsing accepts an optional `人民币` prefix, surrounding whitespace, the trad
 
 - 金额以整数「分」或十进制字符串传入，不经过浮点数，没有精度误差。
 - `format_*` 把数字转成大写，例如 `1680.32` 转成 `壹仟陆佰捌拾元零叁角贰分`。
-- `parse_*` 把大写转回数字，接受繁体字、`圆`/`正`、`人民币` 前缀，以及 `兆` 和 `万亿` 两种写法。
+- `parse_*` 把大写转回数字，接受繁体字、`圆`/`正`、`人民币` 或 `人民幣` 前缀（前缀后可有空白），以及 `兆` 和 `万亿` 两种写法。
 - 十位一律写作「壹拾」，只有整元金额才加「整」，一万亿及以上写作「万亿」，不输出「兆」。
 - 最大支持 `9999万9999亿9999万9999` 元。
 

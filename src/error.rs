@@ -12,10 +12,9 @@ pub enum FormatError {
     /// The input string is not a valid unsigned decimal amount, for example
     /// an empty string or a lone `.`.
     InvalidFormat,
-    /// The fractional part is longer than two bytes (more than two decimal
-    /// places for ASCII input). This is checked before validating the
-    /// fraction's characters, so `1.xyz` reports this variant rather than
-    /// `InvalidFormat`.
+    /// The fractional part has more than two ASCII digits. Non-digit
+    /// characters are checked first, so `1.xyz` is `InvalidFormat` while
+    /// `1.234` is this variant.
     TooManyDecimalPlaces,
     /// The amount exceeds [`MAX_CENTS`](crate::MAX_CENTS).
     TooLarge,
@@ -47,9 +46,9 @@ pub struct ParseError {
     ///
     /// For [`ParseErrorKind::MissingYuan`], this is the position where `元`
     /// should be inserted: before a trailing `整`/`正`, before the leading
-    /// `零` of the fraction, before the first fraction digit (or `角`/`分`
-    /// when there is no digit), or at the end of the input when the integer
-    /// part ends there. [`ParseErrorKind::Empty`] reports the input length.
+    /// `零` of the fraction, before the first fraction digit, or at the end
+    /// of the input when the integer part ends there.
+    /// [`ParseErrorKind::Empty`] reports the input length.
     pub position: usize,
 }
 
@@ -69,8 +68,11 @@ pub enum ParseErrorKind {
     Ambiguous,
     /// The token structure is invalid, for example a repeated or out-of-order
     /// unit, a misplaced `零`, mixed `兆` and `万亿` spellings, repeated
-    /// `元`/`角`/`分`, a recognized token after `整` (`壹元整伍角`), or a
-    /// bare `整` with no amount.
+    /// `元`/`角`/`分`, a recognized token after `整` (`壹元整伍角`), a
+    /// `零` that does not stand for at least one zero digit
+    /// (`壹佰零伍拾元`, `壹元零伍角`, `零元零伍分`), `角`/`分` directly
+    /// after a unit with no digit (`壹佰伍拾角`), or a bare `整` with no
+    /// amount.
     UnexpectedToken,
     /// An integer part is present but `元`, `圆` or `圓` is missing.
     MissingYuan,

@@ -1,6 +1,7 @@
 [package]
 edition = "2021"
 name = "rmb-upper"
+rust-version = "1.87"
 version = "0.1.1"
 description = "Convert RMB/CNY amounts to and from Chinese uppercase financial text (人民币金额大写)."
 license = "Apache-2.0"
