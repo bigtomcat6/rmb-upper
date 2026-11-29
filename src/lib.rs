@@ -42,24 +42,30 @@
 //! # Parsing rules
 //!
 //! Parsing is lenient whenever the value is unambiguous. It accepts an
-//! optional `人民币` prefix and surrounding whitespace, the traditional
-//! characters `貳`, `參`/`叄`, `陸`, `萬`, `億`, and `圓`, either
-//! `元`/`圆`/`圓`, an optional `整`/`正` after `元` or `角` (and tolerates it
-//! after `分`), omitted `零` where the rules allow it, a leading `拾` meaning
-//! `壹拾`, fraction-only amounts such as `伍角` or `伍分` without `元`, and
-//! both the `兆` and `万亿` spellings for values of 10¹² and above (but not a
-//! mixture of the two).
+//! optional `人民币` or `人民幣` prefix, optionally followed by whitespace,
+//! and surrounding whitespace, the traditional characters `貳`,
+//! `參`/`叄`, `陸`, `萬`, `億`, and `圓`, either `元`/`圆`/`圓`, an optional
+//! `整`/`正` after `元` or `角` (and tolerates it after `分`), an omitted
+//! `零`, even where the formatting rules would write one, as long as the
+//! value stays unambiguous (`壹仟伍拾元` is 1050 yuan and `壹元伍分` is
+//! 1.05 yuan), a leading `拾` meaning `壹拾`, fraction-only amounts such as
+//! `伍角` or `伍分` without `元`, and both the `兆` and `万亿` spellings for
+//! values of 10¹² and above (but not a mixture of the two). A `零` written
+//! before `角` or `分` is accepted only when the integer amount is non-zero
+//! (and, before `角`, ends in zero).
 //!
 //! It rejects lowercase numerals and other non-standard characters (`一`,
 //! `二`, `两`, `十`, `〇`, `念`, `毛`, `另`, Arabic digits), whitespace inside
 //! the amount, an ambiguous trailing digit in a section (`壹仟肆佰玖元`,
 //! `壹佰伍元`, `壹万伍元`, `壹亿伍万元`), repeated or out-of-order units,
-//! misplaced zeros, out-of-order or repeated `元`/`角`/`分`, a recognized
-//! token after `整` (`壹元整伍角`), a bare `整` with no amount, and an
-//! integer part without `元`. Illegal characters are rejected before
-//! structural parsing, so `壹元整X` is an invalid character rather than a
-//! structural error. Errors carry a [`ParseErrorKind`] and a zero-based
-//! character position.
+//! a `零` that does not stand for at least one zero digit
+//! (`壹佰零伍拾元`, `壹仟零伍佰元`, `壹元零伍角`, `零元零伍分`),
+//! `角`/`分` directly after a unit with no digit (`壹佰伍拾角`), out-of-order
+//! or repeated `元`/`角`/`分`, a recognized token after `整` (`壹元整伍角`),
+//! a bare `整` with no amount, and an integer part without `元`. Illegal
+//! characters are rejected before structural parsing, so `壹元整X` is an
+//! invalid character rather than a structural error. Errors carry a
+//! [`ParseErrorKind`] and a zero-based character position.
 
 mod error;
 mod format;
@@ -140,13 +146,12 @@ pub fn format_cents_str(cents: &str) -> Result<String, FormatError> {
 ///
 /// - [`FormatError::NegativeAmount`] if the value starts with `-`.
 /// - [`FormatError::InvalidFormat`] if the string is empty, is a lone `.` with
-///   no digits on either side, has more than one decimal point, or has a
-///   non-digit in the integer part or in a fractional part of at most two
-///   bytes.
-/// - [`FormatError::TooManyDecimalPlaces`] if the fractional part is longer
-///   than two bytes (more than two decimal places for ASCII input). This is
-///   checked before validating the fraction's characters, so `1.xyz` reports
-///   this variant rather than `InvalidFormat`.
+///   no digits on either side, has more than one decimal point, or contains
+///   a character that is not an ASCII digit.
+/// - [`FormatError::TooManyDecimalPlaces`] if the fractional part has more
+///   than two ASCII digits. The fractional part is checked for non-digit
+///   characters first, so `1.xyz` reports `InvalidFormat` rather than this
+///   variant, while `1.234` reports this variant.
 /// - [`FormatError::TooLarge`] if the integer part exceeds [`MAX_YUAN`] or
 ///   the amount exceeds [`MAX_CENTS`].
 ///
@@ -163,14 +168,20 @@ pub fn format_decimal(amount: &str) -> Result<String, FormatError> {
 }
 
 /// Formats an `f64` amount as Chinese uppercase RMB text, rounding to the
-/// nearest cent.
+/// nearest cent via the shortest decimal representation produced by
+/// `format!("{}", amount.abs())`. The resulting decimal string is split at
+/// `.`, the integer part is bounded by [`MAX_YUAN`], and the first two
+/// fractional digits are taken with zero padding; a third digit ≥ 5 rounds
+/// the fen up by one before the final [`MAX_CENTS`] check.
 ///
 /// This adapter exists for compatibility with binary floating-point input.
 /// Prefer [`format_cents`] or [`format_decimal`] for financial code, because
-/// `f64` cannot represent most decimal amounts exactly. Rounding is only as
-/// accurate as the stored value: `1.005` is stored slightly below 1.005 and
-/// therefore formats as `壹元整`, and large amounts lose precision, so
-/// `99999999999999.99` formats with a `fen` digit of 8 rather than 9.
+/// `f64` cannot represent most decimal amounts exactly. Rounding follows the
+/// printed decimal form, so `1.005` formats as `壹元零壹分` and `1.115` as
+/// `壹元壹角贰分`. Large values still suffer binary→decimal precision loss:
+/// `99999999999999.99` is stored as `99999999999999.984375`, prints with a
+/// trailing `…98`, and therefore formats with a `fen` digit of 8 rather
+/// than 9.
 ///
 /// # Errors
 ///
@@ -185,7 +196,8 @@ pub fn format_decimal(amount: &str) -> Result<String, FormatError> {
 /// use rmb_upper::format_f64;
 ///
 /// assert_eq!(format_f64(123.456).unwrap(), "壹佰贰拾叁元肆角陆分");
-/// assert_eq!(format_f64(1.005).unwrap(), "壹元整");
+/// assert_eq!(format_f64(1.005).unwrap(), "壹元零壹分");
+/// assert_eq!(format_f64(1.115).unwrap(), "壹元壹角贰分");
 /// assert_eq!(
 ///     format_f64(99999999999999.99).unwrap(),
 ///     "玖拾玖万玖仟玖佰玖拾玖亿玖仟玖佰玖拾玖万玖仟玖佰玖拾玖元玖角捌分"
@@ -200,12 +212,12 @@ pub fn format_f64(amount: f64) -> Result<String, FormatError> {
         return Err(FormatError::NegativeAmount);
     }
 
-    let cents = (amount * 100.0).round();
-    if cents > MAX_CENTS as f64 {
+    let cents = input::round_f64_to_cents(amount)?;
+    if cents > MAX_CENTS {
         return Err(FormatError::TooLarge);
     }
 
-    format_cents(cents as i128)
+    format_cents(cents)
 }
 
 /// Parses Chinese uppercase RMB text into an integer number of cents.
@@ -218,7 +230,7 @@ pub fn format_f64(amount: f64) -> Result<String, FormatError> {
 /// Returns [`ParseError`] with one of these kinds:
 ///
 /// - [`ParseErrorKind::Empty`] if the input is empty after trimming
-///   whitespace and removing an optional `人民币` prefix.
+///   whitespace and removing an optional `人民币`/`人民幣` prefix.
 /// - [`ParseErrorKind::InvalidChar`] if the input contains a character that
 ///   is not allowed, including lowercase numerals, ASCII digits, or
 ///   whitespace inside the amount. This lexical check runs before structural
@@ -229,7 +241,10 @@ pub fn format_f64(amount: f64) -> Result<String, FormatError> {
 /// - [`ParseErrorKind::UnexpectedToken`] if units are repeated or out of
 ///   order, `零` is misplaced, the `兆` and `万亿` spellings are mixed,
 ///   `元`/`角`/`分` are out of order or repeated, a recognized token follows
-///   `整` (`壹元整伍角`), or the input is a bare `整` with no amount.
+///   `整` (`壹元整伍角`), a `零` does not stand for at least one zero digit
+///   (`壹佰零伍拾元`, `壹元零伍角`, `零元零伍分`), `角`/`分` appears
+///   directly after a unit with no digit (`壹佰伍拾角`), or the input is a
+///   bare `整` with no amount.
 /// - [`ParseErrorKind::MissingYuan`] if an integer part is present but
 ///   `元`/`圆`/`圓` is missing.
 ///
@@ -259,7 +274,7 @@ pub fn parse_cents(text: &str) -> Result<i128, ParseError> {
 /// Returns the same errors as [`parse_cents`]:
 ///
 /// - [`ParseErrorKind::Empty`] if the input is empty after trimming
-///   whitespace and removing an optional `人民币` prefix.
+///   whitespace and removing an optional `人民币`/`人民幣` prefix.
 /// - [`ParseErrorKind::InvalidChar`] if the input contains a character that
 ///   is not allowed, including lowercase numerals, ASCII digits, or
 ///   whitespace inside the amount. This lexical check runs before structural
@@ -270,7 +285,10 @@ pub fn parse_cents(text: &str) -> Result<i128, ParseError> {
 /// - [`ParseErrorKind::UnexpectedToken`] if units are repeated or out of
 ///   order, `零` is misplaced, the `兆` and `万亿` spellings are mixed,
 ///   `元`/`角`/`分` are out of order or repeated, a recognized token follows
-///   `整` (`壹元整伍角`), or the input is a bare `整` with no amount.
+///   `整` (`壹元整伍角`), a `零` does not stand for at least one zero digit
+///   (`壹佰零伍拾元`, `壹元零伍角`, `零元零伍分`), `角`/`分` appears
+///   directly after a unit with no digit (`壹佰伍拾角`), or the input is a
+///   bare `整` with no amount.
 /// - [`ParseErrorKind::MissingYuan`] if an integer part is present but
 ///   `元`/`圆`/`圓` is missing.
 ///

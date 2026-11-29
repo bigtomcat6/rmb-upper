@@ -23,6 +23,77 @@ fn expect_error(text: &str, kind: ParseErrorKind, position: usize) {
 }
 
 #[test]
+fn parses_omitted_zero_where_the_value_is_clear() {
+    let cases = [
+        ("壹佰零伍元", 10_500),
+        ("壹仟零伍拾元", 105_000),
+        ("拾万零伍仟元", 10_500_000),
+        ("壹拾万零柒仟元", 10_700_000),
+        ("壹仟万零伍佰元", 1_000_050_000),
+        ("壹亿零伍万元", 10_005_000_000),
+        ("壹万零伍佰亿元", 105_000_000_000_000),
+        ("壹兆零伍佰亿元", 105_000_000_000_000),
+        ("壹拾元零伍角", 1_050),
+        ("壹元零伍分", 105),
+        ("壹拾元零伍角伍分", 1_055),
+        ("壹万壹拾伍元", 1_001_500),
+        ("壹仟伍拾元", 105_000),
+        ("壹元伍分", 105),
+    ];
+
+    for (text, cents) in cases {
+        expect_cents(text, cents);
+    }
+}
+
+#[test]
+fn rejects_zero_that_does_not_span_a_missing_digit() {
+    let cases = [
+        ("壹佰零伍拾元", 2),
+        ("壹仟零伍佰元", 2),
+        ("壹拾零伍元", 2),
+        ("拾零伍元", 1),
+        ("壹万零伍仟元", 2),
+        ("壹亿零伍仟万元", 2),
+        ("壹万零伍仟亿元", 2),
+        ("壹兆零伍仟亿元", 2),
+        ("人民币壹佰零伍拾元", 5),
+        ("壹元零伍角", 2),
+        ("壹元零伍角伍分", 2),
+        ("壹元零伍角角", 2),
+        ("零元零伍分", 2),
+        ("零元零伍角", 2),
+        ("壹仟零伍佰零壹元", 2),
+    ];
+
+    for (text, position) in cases {
+        expect_error(text, ParseErrorKind::UnexpectedToken, position);
+    }
+}
+
+#[test]
+fn accepts_both_currency_prefixes_and_prefix_whitespace() {
+    for text in [
+        "人民幣壹佰元",
+        "人民币 壹佰元",
+        "人民币\u{3000}壹佰元",
+        " 人民幣 壹佰元整 ",
+    ] {
+        expect_cents(text, 10_000);
+    }
+
+    expect_error("人民幣", ParseErrorKind::Empty, 3);
+    expect_error("人民币 壹 佰元", ParseErrorKind::InvalidChar, 5);
+}
+
+#[test]
+fn rejects_fraction_units_without_a_digit() {
+    for (text, position) in [("壹佰伍拾角", 4), ("壹万分", 2), ("拾角", 1)] {
+        expect_error(text, ParseErrorKind::UnexpectedToken, position);
+    }
+}
+
+#[test]
 fn round_trips_every_sample() {
     for cents in common::sample_cents() {
         let text = format_cents(cents).unwrap();
@@ -157,6 +228,7 @@ fn rejects_missing_yuan() {
         ("壹佰", 2),
         ("壹佰伍角", 2),
         ("壹佰零伍角", 2),
+        ("壹拾零伍角", 2),
         ("壹佰伍分", 2),
         ("壹拾伍整", 3),
         ("人民币壹佰", 5),
